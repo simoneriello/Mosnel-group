@@ -135,6 +135,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--ink);font
 .kpi-card{background:white;border:1px solid var(--border);border-radius:10px;padding:16px}
 .kpi-label{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--muted);margin-bottom:8px;letter-spacing:0.5px}
 .kpi-value{font-family:'DM Sans',sans-serif;font-size:1.5rem;font-weight:700;color:var(--wine);line-height:1.2;letter-spacing:-0.02em}
+.kpi-omaggio{color:#8a6d1f!important;font-weight:600}
+.kpi-omaggio b{color:#6f5616}
+.tbl-om{display:block;font-size:10px;color:#8a6d1f;font-weight:600;margin-top:1px;white-space:nowrap}
 .kpi-sub{font-size:11px;color:var(--muted);margin-top:6px}
 .badge{display:inline-block;padding:3px 8px;border-radius:10px;font-size:10px;font-weight:700}
 .badge-up{background:#dcfce7;color:var(--green)}
@@ -682,18 +685,50 @@ function showHome() {
 }
 
 // Trova l'ultima data disponibile nel 2026 per un canale (stessa logica di getPeriodoFilter/YTD)
-function getMaxDate2026(canale) {
+// Data di taglio della schermata iniziale.
+// Il taglio resta PER CANALE, perche' la card "Horeca Italia" e il report Horeca
+// sono lo stesso numero e devono coincidere: il report confronta l'ultimo giorno
+// con movimenti di quel canale, e la card deve fare altrettanto.
+// La novita' e' la regola del mese, la stessa di getTaglioGiorno nel report:
+// si confronta a parita' di giorni solo finche' il mese e' in corso; quando il
+// mese e' chiuso si confrontano i due mesi interi. Prima il taglio era sempre
+// attivo, quindi dal giorno in cui il mese si chiudeva la home e il report
+// davano due variazioni diverse sullo stesso fatturato.
+// Senza canale calcola il taglio sui tre canali insieme: serve solo all'etichetta.
+function getCutoffHome(anno, canale) {
   var maxMese = 0, maxGiorno = 0;
   for (var i = 0; i < D_ALL.length; i++) {
     var r = D_ALL[i];
-    if (r.canale !== canale) continue;
-    if (r.anno !== 2026) continue;
+    if (r.anno !== anno) continue;
+    if (canale) {
+      if (r.canale !== canale) continue;
+    } else if (r.canale !== 'HORECA' && r.canale !== 'ESTERO' && r.canale !== 'NEGOZIO') {
+      continue;
+    }
     if (r.mese > maxMese || (r.mese === maxMese && r.giorno > maxGiorno)) {
       maxMese = r.mese; maxGiorno = r.giorno;
     }
   }
-  if (maxMese === 0) maxMese = 12;
-  return {mese: maxMese, giorno: maxGiorno || 31};
+  if (maxMese === 0) return { mese: 12, giorno: 31, attivo: false };
+  var ultimoGiornoMese = new Date(anno, maxMese, 0).getDate();
+  var oggi = new Date();
+  var meseChiuso = (oggi.getFullYear() > anno) ||
+                   (oggi.getFullYear() === anno && (oggi.getMonth() + 1) > maxMese);
+  return {
+    mese: maxMese,
+    giorno: meseChiuso ? ultimoGiornoMese : (maxGiorno || ultimoGiornoMese),
+    attivo: !meseChiuso
+  };
+}
+
+// A mese chiuso il giorno e' uguale per tutti i canali (fine mese), quindi si puo'
+// scrivere. A mese in corso ogni canale si ferma al suo ultimo movimento, che puo'
+// essere di uno o due giorni diverso, percio' si indica solo il mese.
+function etichettaCutoffHome(c) {
+  if (c.attivo) {
+    return 'YTD (1 gen - ' + meseNome(c.mese).toLowerCase() + ') - mese in corso, confronto a pari giorni';
+  }
+  return 'YTD (1 gen - ' + c.giorno + ' ' + meseNome(c.mese).toLowerCase() + ')';
 }
 
 function ytdCutoffFatt(rows, canale, anno, cutoff) {
@@ -721,7 +756,7 @@ function renderHome() {
   var totFatt26 = 0, totFatt25 = 0;
   for (var i = 0; i < canali.length; i++) {
     var c = canali[i];
-    var cutoff = getMaxDate2026(c);
+    var cutoff = getCutoffHome(2026, c);
     var d26 = ytdCutoffFatt(D_ALL, c, 2026, cutoff);
     var d25 = ytdCutoffFatt(D_ALL, c, 2025, cutoff);
     dati[c] = {d26: d26, d25: d25};
@@ -766,7 +801,7 @@ function renderHome() {
   }
 
   var html = '<div class="home-total-card">' +
-    '<div class="home-total-label">Totale gruppo · YTD</div>' +
+    '<div class="home-total-label">Totale gruppo · ' + etichettaCutoffHome(getCutoffHome(2026)) + '</div>' +
     '<div class="home-total-value">' + EUR0(totFatt26) + ' <span style="color:' + (varTot>=0?'var(--green)':'var(--red)') + '">' + PCTsign(varTot) + ' vs 2025</span></div>' +
     '<div class="home-bar">' + barSegs + '</div>' +
     '<div class="home-legend">' + legendSegs + '</div>' +
@@ -1286,6 +1321,34 @@ function isRigaFatturato(v) {
   return classificaReferenza(v.tipologia, v.articolo, v.tipoDoc) !== null;
 }
 
+// ===================== OMAGGI =====================
+// Un omaggio e' una riga in cui la merce esce ma non viene fatturata:
+// pezzi maggiori di zero e importo zero. Il prezzo di listino resta scritto
+// nella riga, percio' si puo' anche valorizzare quanto e' stato regalato.
+// Nota: gli omaggi gestiti con "storno omaggi senza rivalsa IVA" (fattura al
+// valore pieno piu' riga di storno) risultano come venduti, quindi questi
+// numeri sono un minimo, non un massimo.
+// Riga "di cui N omaggio (X%)" da mettere sotto il conteggio bottiglie.
+// Restituisce stringa vuota quando non ci sono omaggi, cosi' le schede dei
+// clienti che non ne ricevono restano pulite.
+function subOmaggi(om, tot, valore) {
+  if (!om) return '';
+  var pct = tot > 0 ? (om / tot * 100) : 0;
+  var t = 'di cui <b>' + NUM(om) + '</b> omaggio (' + PCT(pct) + ')';
+  if (valore) t += ' &middot; ' + EUR0(valore) + ' a listino';
+  return '<div class="kpi-sub kpi-omaggio">' + t + '</div>';
+}
+
+// Cella "Bott. 26" del PDF: sotto il totale, su una seconda riga, gli omaggi.
+// Nessuna colonna in piu', cosi' le proporzioni della tabella restano quelle.
+function bottPdf(btl, om) {
+  return NUM(btl || 0) + (om ? '\n' + NUM(om) + ' omaggio' : '');
+}
+
+function isRigaOmaggio(v) {
+  return v.pezzi > 0 && Math.abs(v.importo) < 0.005;
+}
+
 // ===================== COFANETTI =====================
 // Elenco dei cofanetti da conteggiare. Per aggiungerne uno nuovo basta una riga qui.
 //   modo 'pezzi' → il cofanetto e' un articolo unico: si contano i suoi pezzi
@@ -1318,7 +1381,7 @@ var COFANETTI = [
 // cliente o agente: serve alle colonne delle tabelle.
 // Ritorna { totale, fatturato, tipi: [{id,nome,pezzi,fatturato}], perChiave: {k: {totale, fatturato, tipi:{id:pezzi}}} }
 function calcolaCofanetti(vendite, chiaveFn) {
-  var tipi = [], perChiave = {}, totale = 0, fattTot = 0;
+  var tipi = [], perChiave = {}, totale = 0, fattTot = 0, omaggioTot = 0;
 
   function accumula(chiave, idTipo, pezzi, importo) {
     if (!chiave) return;
@@ -1331,7 +1394,7 @@ function calcolaCofanetti(vendite, chiaveFn) {
 
   for (var t = 0; t < COFANETTI.length; t++) {
     var cof = COFANETTI[t];
-    var pezziTipo = 0, fattTipo = 0;
+    var pezziTipo = 0, fattTipo = 0, omaggioTipo = 0;
 
     if (cof.modo === 'pezzi') {
       for (var i = 0; i < vendite.length; i++) {
@@ -1339,6 +1402,7 @@ function calcolaCofanetti(vendite, chiaveFn) {
         var chiave = chiaveFn ? chiaveFn(v) : null;
         if (v.codArt === cof.codicePezzo) {
           pezziTipo += v.pezzi;
+          if (isRigaOmaggio(v)) omaggioTipo += v.pezzi;
           accumula(chiave, cof.id, v.pezzi, 0);
         }
         if (cof.codiciFatturato.indexOf(v.codArt) !== -1) {
@@ -1372,16 +1436,20 @@ function calcolaCofanetti(vendite, chiaveFn) {
         var impConf = d.imp * quota;
         pezziTipo += minPezzi;
         fattTipo += impConf;
+        // Se su quel documento le referenze del kit non hanno fatturato,
+        // la confezione e' uscita in omaggio.
+        if (Math.abs(d.imp) < 0.005) omaggioTipo += minPezzi;
         accumula(d.chiave, cof.id, minPezzi, impConf);
       }
     }
 
-    tipi.push({ id: cof.id, nome: cof.nome, pezzi: pezziTipo, fatturato: fattTipo, bottiglieIncluse: !!cof.bottiglieIncluse });
+    tipi.push({ id: cof.id, nome: cof.nome, pezzi: pezziTipo, omaggio: omaggioTipo, fatturato: fattTipo, bottiglieIncluse: !!cof.bottiglieIncluse });
     totale += pezziTipo;
+    omaggioTot += omaggioTipo;
     fattTot += fattTipo;
   }
 
-  return { totale: totale, fatturato: fattTot, tipi: tipi, perChiave: perChiave };
+  return { totale: totale, omaggio: omaggioTot, fatturato: fattTot, tipi: tipi, perChiave: perChiave };
 }
 
 function EUR(n) { return new Intl.NumberFormat('it-IT', {style:'currency', currency:'EUR', minimumFractionDigits:2, maximumFractionDigits:2}).format(n); }
@@ -1644,6 +1712,7 @@ function cleanData(raw) {
       tipoDoc: tipoDoc,
       numDoc: String(r.Num_Doc || '').trim(),
       codArt: String(r.Cod_Articolo || '').trim(),
+      prezzo: Number(r.Prezzo_Netto) || 0,   // serve a valorizzare gli omaggi a listino
       dataStr: dataStr,
       articolo: articoloStr,
       tipologia: String(r.Descr_Merceologica || '').trim(),
@@ -1911,21 +1980,33 @@ function calcolaDati(dati, anno, periodo) {
   }
   
   var fatturato = 0, bottiglie = 0, bottiglieEq = 0;
+  var omaggio = 0, omaggioEq = 0, omaggioVal = 0;
   var clienti = {};
   for (var i = 0; i < vend.length; i++) {
     if (!isRigaFatturato(vend[i])) continue; // esclude storni/righe descrittive/FONTECOLO
     var isBottiglia = isRigaBottiglia(vend[i]); // esclude accessori dal conteggio bottiglie
+    var omg = isBottiglia && isRigaOmaggio(vend[i]);
     fatturato += vend[i].importo;
     if (isBottiglia) {
       bottiglie += vend[i].pezzi;
       bottiglieEq += vend[i].pezziEq;
     }
+    if (omg) {
+      omaggio += vend[i].pezzi;
+      omaggioEq += vend[i].pezziEq;
+      omaggioVal += vend[i].pezzi * (vend[i].prezzo || 0);
+    }
     var c = vend[i].cliente;
-    if (!clienti[c]) clienti[c] = { fatt: 0, btl: 0, btlEq: 0, ordini: 0, agente: vend[i].agente, citta: vend[i].citta, prov: vend[i].prov };
+    if (!clienti[c]) clienti[c] = { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, ordini: 0, agente: vend[i].agente, citta: vend[i].citta, prov: vend[i].prov };
     clienti[c].fatt += vend[i].importo;
     if (isBottiglia) {
       clienti[c].btl += vend[i].pezzi;
       clienti[c].btlEq += vend[i].pezziEq;
+    }
+    if (omg) {
+      clienti[c].om += vend[i].pezzi;
+      clienti[c].omEq += vend[i].pezziEq;
+      clienti[c].omVal += vend[i].pezzi * (vend[i].prezzo || 0);
     }
     clienti[c].ordini++;
   }
@@ -1934,7 +2015,11 @@ function calcolaDati(dati, anno, periodo) {
     fatturato: fatturato,
     bottiglie: bottiglie,
     bottiglieEq: bottiglieEq,
+    omaggio: omaggio,
+    omaggioEq: omaggioEq,
+    omaggioVal: omaggioVal,
     pm: PM(fatturato, bottiglieEq),
+    pmVenduto: PM(fatturato, bottiglieEq - omaggioEq),
     clienti: clienti,
     ordini: vend.length,
     vendite: vend
@@ -2103,11 +2188,16 @@ function generaReport() {
         var v = d26.vendite[i];
         if (!v.agente) continue;
         if (!isRigaFatturato(v)) continue;
-        if (!ag26[v.agente]) ag26[v.agente] = { fatt: 0, btl: 0, btlEq: 0, clienti: {} };
+        if (!ag26[v.agente]) ag26[v.agente] = { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, clienti: {} };
         ag26[v.agente].fatt += v.importo;
         if (isRigaBottiglia(v)) {
           ag26[v.agente].btl += v.pezzi;
           ag26[v.agente].btlEq += v.pezziEq;
+          if (isRigaOmaggio(v)) {
+            ag26[v.agente].om += v.pezzi;
+            ag26[v.agente].omEq += v.pezziEq;
+            ag26[v.agente].omVal += v.pezzi * (v.prezzo || 0);
+          }
         }
         ag26[v.agente].clienti[v.cliente] = true;
       }
@@ -2115,11 +2205,16 @@ function generaReport() {
         var v = d25.vendite[i];
         if (!v.agente) continue;
         if (!isRigaFatturato(v)) continue;
-        if (!ag25[v.agente]) ag25[v.agente] = { fatt: 0, btl: 0, btlEq: 0, clienti: {} };
+        if (!ag25[v.agente]) ag25[v.agente] = { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, clienti: {} };
         ag25[v.agente].fatt += v.importo;
         if (isRigaBottiglia(v)) {
           ag25[v.agente].btl += v.pezzi;
           ag25[v.agente].btlEq += v.pezziEq;
+          if (isRigaOmaggio(v)) {
+            ag25[v.agente].om += v.pezzi;
+            ag25[v.agente].omEq += v.pezziEq;
+            ag25[v.agente].omVal += v.pezzi * (v.prezzo || 0);
+          }
         }
         ag25[v.agente].clienti[v.cliente] = true;
       }
@@ -2132,8 +2227,8 @@ function generaReport() {
       
       for (var i = 0; i < keys.length; i++) {
         var a = keys[i];
-        var a26 = ag26[a] || { fatt: 0, btl: 0, btlEq: 0, clienti: {} };
-        var a25 = ag25[a] || { fatt: 0, btl: 0, btlEq: 0, clienti: {} };
+        var a26 = ag26[a] || { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, clienti: {} };
+        var a25 = ag25[a] || { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, clienti: {} };
         listaItems.push({
           tipo: 'agente',
           nome: a,
@@ -2142,6 +2237,7 @@ function generaReport() {
           f26: a26.fatt, f25: a25.fatt,
           b26: a26.btl, b25: a25.btl,
           b26Eq: a26.btlEq, b25Eq: a25.btlEq,
+          om26: a26.omEq, om25: a25.omEq, omVal26: a26.omVal,
           pm26: PM(a26.fatt, a26.btlEq), pm25: PM(a25.fatt, a25.btlEq),
           nClienti26: Object.keys(a26.clienti).length,
           nClienti25: Object.keys(a25.clienti).length,
@@ -2160,8 +2256,8 @@ function generaReport() {
       var keys = Object.keys(tutti);
       for (var i = 0; i < keys.length; i++) {
         var c = keys[i];
-        var c26 = d26.clienti[c] || { fatt: 0, btl: 0, btlEq: 0, ordini: 0, agente: '', citta: '', prov: '' };
-        var c25 = d25.clienti[c] || { fatt: 0, btl: 0, btlEq: 0, ordini: 0, agente: '', citta: '', prov: '' };
+        var c26 = d26.clienti[c] || { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, ordini: 0, agente: '', citta: '', prov: '' };
+        var c25 = d25.clienti[c] || { fatt: 0, btl: 0, btlEq: 0, om: 0, omEq: 0, omVal: 0, ordini: 0, agente: '', citta: '', prov: '' };
         var agente = c26.agente || c25.agente || '';
         var citta = c26.citta || c25.citta || '';
         var prov = c26.prov || c25.prov || '';
@@ -2174,6 +2270,7 @@ function generaReport() {
           f26: c26.fatt, f25: c25.fatt,
           b26: c26.btl, b25: c25.btl,
           b26Eq: c26.btlEq, b25Eq: c25.btlEq,
+          om26: c26.omEq, om25: c25.omEq, omVal26: c26.omVal,
           pm26: PM(c26.fatt, c26.btlEq), pm25: PM(c25.fatt, c25.btlEq),
           ordini: c26.ordini,
           cof26: (cof26.perChiave[c] ? cof26.perChiave[c].totale : 0),
@@ -2336,6 +2433,7 @@ function buildListaMobile(r) {
     var varV = c.f26 - c.f25;
     var varP = c.f25 > 0 ? (varV / c.f25) * 100 : (c.f26 > 0 ? 100 : -100);
     var meta = r.isItalia ? (NUM(c.nClienti26 || 0) + ' clienti') : escapeHTML(c.citta || '');
+    if (c.om26) meta += ' &middot; <span style="color:#8a6d1f;font-weight:700">' + NUM(c.om26) + ' omaggio</span>';
     if (c.cof26) meta += ' &middot; ' + NUM(c.cof26) + ' cofan.';
     html += '<div class="m-row" data-nome="' + escapeHTML(c.nome) + '">';
     html += '<div class="m-row-l"><div class="m-row-n">' + escapeHTML(c.nome) + '</div><div class="m-row-m">' + meta + '</div></div>';
@@ -2394,9 +2492,13 @@ function renderReportMobile(r) {
   html += mKpi('Fatturato ' + r.anno, EUR0(r.d26.fatturato), mDiff(diffF, EUR0sign(diffF), dF, EUR0(r.d25.fatturato), r.annoP));
   var diffB = r.d26.bottiglieEq - r.d25.bottiglieEq;
   html += mKpi('Bottiglie', NUM(r.d26.bottiglieEq),
-    mDiff(diffB, NUMsign(diffB) + ' bt', dB, NUM(r.d25.bottiglieEq), r.annoP));
+    mDiff(diffB, NUMsign(diffB) + ' bt', dB, NUM(r.d25.bottiglieEq), r.annoP) +
+    (r.d26.omaggioEq ? '<div style="color:#8a6d1f;font-weight:700;font-size:10.5px">' +
+      NUM(r.d26.omaggioEq) + ' omaggio (' + PCT(r.d26.omaggioEq / r.d26.bottiglieEq * 100) + ')</div>' +
+      (r.d26.omaggioVal ? '<div style="color:#8a6d1f;font-size:10.5px">' + EUR0(r.d26.omaggioVal) + ' a listino</div>' : '') : ''));
   var diffPM = r.d26.pm - r.d25.pm;
-  html += mKpi('Prezzo medio', EUR(r.d26.pm), mDiff(diffPM, EURsign(diffPM), dPM, EUR(r.d25.pm), r.annoP));
+  html += mKpi('Prezzo medio', EUR(r.d26.pm), mDiff(diffPM, EURsign(diffPM), dPM, EUR(r.d25.pm), r.annoP) +
+    (r.d26.omaggioEq ? '<div style="color:#8a6d1f;font-weight:700;font-size:10.5px">solo vendute ' + EUR(r.d26.pmVenduto) + '</div>' : ''));
   var dOrdM = r.d25.ordini > 0 ? ((r.d26.ordini - r.d25.ordini) / r.d25.ordini) * 100 : 0;
   var diffO = r.d26.ordini - r.d25.ordini;
   html += mKpi('Ordini', NUM(r.d26.ordini), mDiff(diffO, NUMsign(diffO), dOrdM, NUM(r.d25.ordini), r.annoP));
@@ -2435,13 +2537,14 @@ function buildCofanettiMobile(r) {
   h += '<div class="m-cof-f">' + EUR0(c26.fatturato) + '</div>';
   h += '<div class="m-cof-s">vs ' + NUM(prec) + ' nel ' + r.annoP + ' &nbsp;' + NUMsign(delta) + '</div>';
   h += '</div></div>';
+  if (c26.omaggio) h += '<div class="m-cof-s" style="text-align:left;margin-top:6px">' + NUM(c26.totale - c26.omaggio) + ' vendute, <b>' + NUM(c26.omaggio) + '</b> omaggio</div>';
 
   h += '<div class="m-cof-t">';
   for (var i = 0; i < c26.tipi.length; i++) {
     var t = c26.tipi[i];
     var p25 = 0;
     for (var j = 0; c25 && j < c25.tipi.length; j++) if (c25.tipi[j].id === t.id) p25 = c25.tipi[j].pezzi;
-    h += '<div class="m-cof-r"><span>' + escapeHTML(t.nome) + '</span>';
+    h += '<div class="m-cof-r"><span>' + escapeHTML(t.nome) + (t.omaggio ? ' <span class="m-cof-d" style="margin-left:2px">(' + NUM(t.omaggio) + ' omaggio)</span>' : '') + '</span>';
     h += '<span style="flex:0 0 auto"><b>' + NUM(t.pezzi) + '</b><span class="m-cof-d">' + NUMsign(t.pezzi - p25) + '</span></span></div>';
   }
   h += '</div></div>';
@@ -2490,7 +2593,7 @@ function mostraAltriCofMobile() {
 
 // Scheda cliente in versione telefono. Riceve i valori gia' calcolati da
 // renderFVCliente, cosi' i numeri sono identici a quelli del computer.
-function buildClienteMobile(nome, agente, citta, prov, anno, annoP, f26, f25, b26Eq, b25Eq, pm26, pm25, dF, dB, dPM, fattureArr, refs26, v26) {
+function buildClienteMobile(nome, agente, citta, prov, anno, annoP, f26, f25, b26Eq, b25Eq, pm26, pm25, dF, dB, dPM, fattureArr, refs26, v26, om26Eq, om26Val) {
   var html = '<div class="m-hero"><div class="m-hero-n">' + escapeHTML(nome) + '</div>';
   var riga2 = [];
   if (citta) riga2.push(escapeHTML(citta) + (prov ? ' (' + escapeHTML(prov) + ')' : ''));
@@ -2503,10 +2606,14 @@ function buildClienteMobile(nome, agente, citta, prov, anno, annoP, f26, f25, b2
 
   var ultima = fattureArr.length ? fattureArr[0].data : '-';
   html += '<div class="m-mini">';
-  html += '<div class="m-mi"><div class="m-mi-l">Bottiglie</div><div class="m-mi-v">' + NUM(b26Eq) + '</div><div class="m-mi-s ' + (b26Eq - b25Eq >= 0 ? 'text-green' : 'text-red') + '" style="font-weight:700">' + NUMsign(b26Eq - b25Eq) + ' bt</div><div class="m-mi-s ' + (b26Eq - b25Eq >= 0 ? 'text-green' : 'text-red') + '">' + PCTsign(dB) + '</div></div>';
+  html += '<div class="m-mi"><div class="m-mi-l">Bottiglie</div><div class="m-mi-v">' + NUM(b26Eq) + '</div><div class="m-mi-s ' + (b26Eq - b25Eq >= 0 ? 'text-green' : 'text-red') + '" style="font-weight:700">' + NUMsign(b26Eq - b25Eq) + ' bt</div>' + '<div class="m-mi-s ' + (b26Eq - b25Eq >= 0 ? 'text-green' : 'text-red') + '">' + PCTsign(dB) + '</div>' + '</div>';
   html += '<div class="m-mi"><div class="m-mi-l">Prezzo medio</div><div class="m-mi-v">' + EUR(pm26) + '</div><div class="m-mi-s ' + (pm26 - pm25 >= 0 ? 'text-green' : 'text-red') + '" style="font-weight:700">' + EURsign(pm26 - pm25) + '</div><div class="m-mi-s ' + (pm26 - pm25 >= 0 ? 'text-green' : 'text-red') + '">' + PCTsign(dPM) + '</div></div>';
   html += '<div class="m-mi"><div class="m-mi-l">Fatture</div><div class="m-mi-v">' + fattureArr.length + '</div><div class="m-mi-s">ult. ' + escapeHTML(ultima) + '</div></div>';
   html += '</div>';
+  if (om26Eq) {
+    html += '<div style="color:#8a6d1f;font-size:11.5px;margin:-4px 2px 12px">di cui <b>' + NUM(om26Eq) + '</b> bottiglie in omaggio (' + PCT(b26Eq > 0 ? om26Eq / b26Eq * 100 : 0) + ')' +
+            (om26Val ? ' &middot; ' + EUR0(om26Val) + ' a listino' : '') + '</div>';
+  }
 
   // cofanetti del cliente
   var cofM = calcolaCofanetti(v26, null);
@@ -2966,8 +3073,8 @@ function renderReport() {
   var dOrd = r.d25.ordini > 0 ? ((r.d26.ordini - r.d25.ordini) / r.d25.ordini) * 100 : 0;
   html += '<div class="kpi-row">';
   html += '<div class="kpi-card"><div class="kpi-label">Fatturato ' + r.anno + '</div><div class="kpi-value">' + EUR(r.d26.fatturato) + '</div><div class="kpi-sub">vs ' + EUR(r.d25.fatturato) + '</div><div class="kpi-sub"><span class="' + (r.d26.fatturato-r.d25.fatturato>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(r.d26.fatturato-r.d25.fatturato) + '</span> <span class="badge ' + (dF>=0?'badge-up':'badge-down') + '">' + PCTsign(dF) + '</span></div></div>';
-  html += '<div class="kpi-card"><div class="kpi-label">Bottiglie ' + r.anno + '</div><div class="kpi-value">' + NUM(r.d26.bottiglieEq) + '</div><div class="kpi-sub">vs ' + NUM(r.d25.bottiglieEq) + '</div><div class="kpi-sub"><span class="' + (r.d26.bottiglieEq-r.d25.bottiglieEq>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(r.d26.bottiglieEq-r.d25.bottiglieEq) + '</span> <span class="badge ' + (dB>=0?'badge-up':'badge-down') + '">' + PCTsign(dB) + '</span></div></div>';
-  html += '<div class="kpi-card"><div class="kpi-label">Prezzo Medio</div><div class="kpi-value">' + EUR(r.d26.pm) + '</div><div class="kpi-sub">vs ' + EUR(r.d25.pm) + '</div><div class="kpi-sub"><span class="' + (r.d26.pm-r.d25.pm>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(r.d26.pm-r.d25.pm) + '</span> <span class="badge ' + (dPM>=0?'badge-up':'badge-down') + '">' + PCTsign(dPM) + '</span></div></div>';
+  html += '<div class="kpi-card"><div class="kpi-label">Bottiglie ' + r.anno + '</div><div class="kpi-value">' + NUM(r.d26.bottiglieEq) + '</div><div class="kpi-sub">vs ' + NUM(r.d25.bottiglieEq) + '</div><div class="kpi-sub"><span class="' + (r.d26.bottiglieEq-r.d25.bottiglieEq>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(r.d26.bottiglieEq-r.d25.bottiglieEq) + '</span> <span class="badge ' + (dB>=0?'badge-up':'badge-down') + '">' + PCTsign(dB) + '</span></div>' + subOmaggi(r.d26.omaggioEq, r.d26.bottiglieEq, r.d26.omaggioVal) + '</div>';
+  html += '<div class="kpi-card"><div class="kpi-label">Prezzo Medio</div><div class="kpi-value">' + EUR(r.d26.pm) + '</div><div class="kpi-sub">vs ' + EUR(r.d25.pm) + '</div><div class="kpi-sub"><span class="' + (r.d26.pm-r.d25.pm>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(r.d26.pm-r.d25.pm) + '</span> <span class="badge ' + (dPM>=0?'badge-up':'badge-down') + '">' + PCTsign(dPM) + '</span></div>' + (r.d26.omaggioEq ? '<div class="kpi-sub kpi-omaggio">sulle sole vendute <b>' + EUR(r.d26.pmVenduto) + '</b></div>' : '') + '</div>';
   html += '<div class="kpi-card"><div class="kpi-label">Ordini ' + r.anno + '</div><div class="kpi-value">' + NUM(r.d26.ordini) + '</div><div class="kpi-sub">vs ' + NUM(r.d25.ordini) + '</div><div class="kpi-sub"><span class="' + (r.d26.ordini-r.d25.ordini>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(r.d26.ordini-r.d25.ordini) + '</span> <span class="badge ' + (dOrd>=0?'badge-up':'badge-down') + '">' + PCTsign(dOrd) + '</span></div></div>';
   html += '</div>';
   
@@ -3209,14 +3316,14 @@ function buildMainTable(data, isItalia, dati, anno, annoP, mostraCofanetti) {
   }
   html += '</tr></thead><tbody>';
   
-  var totF26=0,totF25=0,totB26=0,totB25=0,totCof=0;
+  var totF26=0,totF25=0,totB26=0,totB25=0,totCof=0,totOm26=0,totOm25=0;
   
   for (var i = 0; i < data.length; i++) {
     var c = data[i];
     var varV = c.f26 - c.f25;
     var varP = c.f25 > 0 ? ((c.f26 - c.f25) / c.f25) * 100 : (c.f26 > 0 ? 100 : -100);
     var varColor = varV >= 0 ? 'text-green' : 'text-red';
-    totF26 += c.f26; totF25 += c.f25; totB26 += c.b26Eq; totB25 += c.b25Eq;
+    totF26 += c.f26; totF25 += c.f25; totB26 += c.b26Eq; totB25 += c.b25Eq; totOm25 += (c.om25 || 0);
     
     html += '<tr>';
     html += '<td>' + escapeHTML(c.nome) + '</td>';
@@ -3229,8 +3336,11 @@ function buildMainTable(data, isItalia, dati, anno, annoP, mostraCofanetti) {
     html += '<td class="text-right">' + EUR(c.f25) + '</td>';
     html += '<td class="text-right ' + varColor + '">' + EURsign(varV) + '</td>';
     html += '<td class="text-right ' + varColor + '">' + PCTsign(varP) + '</td>';
-    html += '<td class="text-right">' + NUM(c.b26Eq) + '</td>';
-    html += '<td class="text-right">' + NUM(c.b25Eq) + '</td>';
+    totOm26 += (c.om26 || 0);
+    html += '<td class="text-right" data-sort="' + (c.b26Eq || 0) + '">' + NUM(c.b26Eq) +
+            (c.om26 ? '<span class="tbl-om">' + NUM(c.om26) + ' omaggio</span>' : '') + '</td>';
+    html += '<td class="text-right" data-sort="' + (c.b25Eq || 0) + '">' + NUM(c.b25Eq) +
+            (c.om25 ? '<span class="tbl-om">' + NUM(c.om25) + ' omaggio</span>' : '') + '</td>';
     html += '<td class="text-right">' + EUR(c.pm26) + '</td>';
     if (mostraCofanetti) {
       totCof += (c.cof26 || 0);
@@ -3266,8 +3376,10 @@ function buildMainTable(data, isItalia, dati, anno, annoP, mostraCofanetti) {
   html += '<td class="text-right">' + EUR(totF25) + '</td>';
   html += '<td class="text-right ' + totColor + '">' + EURsign(totVarV) + '</td>';
   html += '<td class="text-right ' + totColor + '">' + PCTsign(totVarP) + '</td>';
-  html += '<td class="text-right">' + NUM(totB26) + '</td>';
-  html += '<td class="text-right">' + NUM(totB25) + '</td>';
+  html += '<td class="text-right" data-sort="' + totB26 + '">' + NUM(totB26) +
+          (totOm26 ? '<span class="tbl-om">' + NUM(totOm26) + ' omaggio</span>' : '') + '</td>';
+  html += '<td class="text-right" data-sort="' + totB25 + '">' + NUM(totB25) +
+          (totOm25 ? '<span class="tbl-om">' + NUM(totOm25) + ' omaggio</span>' : '') + '</td>';
   html += '<td class="text-right">' + EUR(totPM) + '</td>';
   if (mostraCofanetti) html += '<td class="text-right">' + NUM(totCof) + '</td>';
   html += '</tr>';
@@ -3502,6 +3614,7 @@ function buildCofanettiSection(r) {
     html += '<div class="kpi-card">';
     html += '<div class="kpi-label">' + escapeHTML(t.nome) + '</div>';
     html += '<div class="kpi-value">' + NUM(t.pezzi) + '</div>';
+    html += '<div class="kpi-sub">' + NUM(t.pezzi - (t.omaggio || 0)) + ' vendute' + (t.omaggio ? ', <b>' + NUM(t.omaggio) + '</b> omaggio' : '') + '</div>';
     html += '<div class="kpi-sub">' + EUR(t.fatturato) + ' di fatturato</div>';
     html += '<div class="kpi-sub">vs ' + NUM(prec) + ' nel ' + r.annoP + ' <span class="' + (delta >= 0 ? 'text-green' : 'text-red') + '" style="font-weight:700">' + NUMsign(delta) + '</span></div>';
     html += '</div>';
@@ -3509,6 +3622,7 @@ function buildCofanettiSection(r) {
   html += '<div class="kpi-card" style="border-left:4px solid var(--gold)">';
   html += '<div class="kpi-label">Totale confezioni</div>';
   html += '<div class="kpi-value">' + NUM(c26.totale) + '</div>';
+  html += '<div class="kpi-sub">' + NUM(c26.totale - (c26.omaggio || 0)) + ' vendute' + (c26.omaggio ? ', <b>' + NUM(c26.omaggio) + '</b> omaggio' : '') + '</div>';
   html += '<div class="kpi-sub">' + EUR(c26.fatturato) + ' di fatturato</div>';
   html += '<div class="kpi-sub">vs ' + NUM(c25 ? c25.totale : 0) + ' nel ' + r.annoP + '</div>';
   html += '</div>';
@@ -3849,11 +3963,11 @@ function renderFVLista(state) {
   
   document.getElementById('fv-bc').textContent = title + ' · ' + lastReport.vista;
   
-  var f26 = 0, f25 = 0, b26 = 0, b25 = 0, b26Eq = 0, b25Eq = 0;
+  var f26 = 0, f25 = 0, b26 = 0, b25 = 0, b26Eq = 0, b25Eq = 0, omLista = 0;
   for (var i = 0; i < data.length; i++) {
     f26 += data[i].f26; f25 += data[i].f25;
     b26 += data[i].b26 || 0; b25 += data[i].b25 || 0;
-    b26Eq += data[i].b26Eq || 0; b25Eq += data[i].b25Eq || 0;
+    b26Eq += data[i].b26Eq || 0; b25Eq += data[i].b25Eq || 0; omLista += data[i].om26 || 0;
   }
   var pm26 = PM(f26, b26Eq), pm25 = PM(f25, b25Eq);
   var dF = f25 > 0 ? ((f26 - f25) / f25) * 100 : 0;
@@ -3864,7 +3978,7 @@ function renderFVLista(state) {
   
   html += '<div class="kpi-row">';
   html += '<div class="kpi-card"><div class="kpi-label">Fatturato 2026</div><div class="kpi-value">' + EUR(f26) + '</div><div class="kpi-sub">vs ' + EUR(f25) + '</div><div class="kpi-sub"><span class="' + (f26-f25>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(f26-f25) + '</span> <span class="badge ' + (dF>=0?'badge-up':'badge-down') + '">' + PCTsign(dF) + '</span></div></div>';
-  html += '<div class="kpi-card"><div class="kpi-label">Bottiglie 2026</div><div class="kpi-value">' + NUM(b26Eq) + '</div><div class="kpi-sub">vs ' + NUM(b25Eq) + '</div><div class="kpi-sub"><span class="' + (b26Eq-b25Eq>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(b26Eq-b25Eq) + '</span> <span class="badge ' + (dB>=0?'badge-up':'badge-down') + '">' + PCTsign(dB) + '</span></div></div>';
+  html += '<div class="kpi-card"><div class="kpi-label">Bottiglie 2026</div><div class="kpi-value">' + NUM(b26Eq) + '</div><div class="kpi-sub">vs ' + NUM(b25Eq) + '</div><div class="kpi-sub"><span class="' + (b26Eq-b25Eq>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(b26Eq-b25Eq) + '</span> <span class="badge ' + (dB>=0?'badge-up':'badge-down') + '">' + PCTsign(dB) + '</span></div>' + subOmaggi(omLista, b26Eq, 0) + '</div>';
   html += '<div class="kpi-card"><div class="kpi-label">Prezzo Medio</div><div class="kpi-value">' + EUR(pm26) + '</div><div class="kpi-sub">vs ' + EUR(pm25) + '</div><div class="kpi-sub"><span class="' + (pm26-pm25>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(pm26-pm25) + '</span> <span class="badge ' + (dPM>=0?'badge-up':'badge-down') + '">' + PCTsign(dPM) + '</span></div></div>';
   html += '<div class="kpi-card"><div class="kpi-label">' + (isItalia ? 'Agenti' : 'Clienti') + '</div><div class="kpi-value">' + data.length + '</div><div class="kpi-sub">in questa lista</div></div>';
   html += '</div>';
@@ -3947,7 +4061,8 @@ function buildFVTable(data, tblId, totF26, totF25, totB26Eq, totB25Eq, isItalia)
     html += '<td class="text-right">' + EUR(c.f25) + '</td>';
     html += '<td class="text-right ' + varColor + '">' + EURsign(varV) + '</td>';
     html += '<td class="text-right ' + varColor + '">' + PCTsign(varP) + '</td>';
-    html += '<td class="text-right">' + NUM(c.b26Eq || 0) + '</td>';
+    html += '<td class="text-right" data-sort="' + (c.b26Eq || 0) + '">' + NUM(c.b26Eq || 0) +
+            (c.om26 ? '<span class="tbl-om">' + NUM(c.om26) + ' omaggio</span>' : '') + '</td>';
     html += '<td class="text-right">' + NUM(c.b25Eq || 0) + '</td>';
     html += '<td class="text-right">' + EUR(c.pm26) + '</td>';
     html += '</tr>';
@@ -3996,15 +4111,22 @@ function renderFVCliente(state) {
   }
   
   var f26 = 0, b26 = 0, b26Eq = 0, f25 = 0, b25 = 0, b25Eq = 0;
+  var om26 = 0, om26Eq = 0, om26Val = 0, om25Eq = 0;
   for (var i = 0; i < v26.length; i++) {
     if (!isRigaFatturato(v26[i])) continue;
     f26 += v26[i].importo;
-    if (isRigaBottiglia(v26[i])) { b26 += v26[i].pezzi; b26Eq += v26[i].pezziEq; }
+    if (isRigaBottiglia(v26[i])) {
+      b26 += v26[i].pezzi; b26Eq += v26[i].pezziEq;
+      if (isRigaOmaggio(v26[i])) { om26 += v26[i].pezzi; om26Eq += v26[i].pezziEq; om26Val += v26[i].pezzi * (v26[i].prezzo || 0); }
+    }
   }
   for (var i = 0; i < v25.length; i++) {
     if (!isRigaFatturato(v25[i])) continue;
     f25 += v25[i].importo;
-    if (isRigaBottiglia(v25[i])) { b25 += v25[i].pezzi; b25Eq += v25[i].pezziEq; }
+    if (isRigaBottiglia(v25[i])) {
+      b25 += v25[i].pezzi; b25Eq += v25[i].pezziEq;
+      if (isRigaOmaggio(v25[i])) { om25Eq += v25[i].pezziEq; }
+    }
   }
   var pm26 = PM(f26, b26Eq), pm25 = PM(f25, b25Eq);
   var dF = f25 > 0 ? ((f26 - f25) / f25) * 100 : 0;
@@ -4052,7 +4174,7 @@ function renderFVCliente(state) {
   subtitleParts.push(escapeHTML(lastReport.periodo.label));
   
   if (isMobile()) {
-    document.getElementById('fv-body').innerHTML = buildClienteMobile(nome, agente, citta, prov, anno, annoP, f26, f25, b26Eq, b25Eq, pm26, pm25, dF, dB, dPM, fattureArr, refs26, v26);
+    document.getElementById('fv-body').innerHTML = buildClienteMobile(nome, agente, citta, prov, anno, annoP, f26, f25, b26Eq, b25Eq, pm26, pm25, dF, dB, dPM, fattureArr, refs26, v26, om26Eq, om26Val);
     document.getElementById('fv-body').scrollTop = 0;
     return;
   }
@@ -4062,7 +4184,7 @@ function renderFVCliente(state) {
   
   html += '<div class="kpi-row">';
   html += '<div class="kpi-card"><div class="kpi-label">Fatturato ' + anno + '</div><div class="kpi-value">' + EUR(f26) + '</div><div class="kpi-sub">vs ' + EUR(f25) + '</div><div class="kpi-sub"><span class="' + (f26-f25>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(f26-f25) + '</span> <span class="badge ' + (dF>=0?'badge-up':'badge-down') + '">' + PCTsign(dF) + '</span></div></div>';
-  html += '<div class="kpi-card"><div class="kpi-label">Bottiglie ' + anno + '</div><div class="kpi-value">' + NUM(b26Eq) + '</div><div class="kpi-sub">vs ' + NUM(b25Eq) + '</div><div class="kpi-sub"><span class="' + (b26Eq-b25Eq>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(b26Eq-b25Eq) + '</span> <span class="badge ' + (dB>=0?'badge-up':'badge-down') + '">' + PCTsign(dB) + '</span></div></div>';
+  html += '<div class="kpi-card"><div class="kpi-label">Bottiglie ' + anno + '</div><div class="kpi-value">' + NUM(b26Eq) + '</div><div class="kpi-sub">vs ' + NUM(b25Eq) + (om25Eq ? ' (' + NUM(om25Eq) + ' om.)' : '') + '</div><div class="kpi-sub"><span class="' + (b26Eq-b25Eq>=0?'text-green':'text-red') + '" style="font-weight:700">' + NUMsign(b26Eq-b25Eq) + '</span> <span class="badge ' + (dB>=0?'badge-up':'badge-down') + '">' + PCTsign(dB) + '</span></div>' + subOmaggi(om26Eq, b26Eq, om26Val) + '</div>';
   html += '<div class="kpi-card"><div class="kpi-label">Prezzo Medio</div><div class="kpi-value">' + EUR(pm26) + '</div><div class="kpi-sub">vs ' + EUR(pm25) + '</div><div class="kpi-sub"><span class="' + (pm26-pm25>=0?'text-green':'text-red') + '" style="font-weight:700">' + EURsign(pm26-pm25) + '</span> <span class="badge ' + (dPM>=0?'badge-up':'badge-down') + '">' + PCTsign(dPM) + '</span></div></div>';
   html += '<div class="kpi-card"><div class="kpi-label">Fatture ' + anno + '</div><div class="kpi-value">' + fattureArr.length + '</div><div class="kpi-sub">documenti emessi</div></div>';
   html += '</div>';
@@ -4706,8 +4828,11 @@ function sortTable(tblId, colIdx, type) {
   var dir = sortStates[key];
 
   pairs.sort(function(a, b) {
-    var av = a.row.cells[colIdx].textContent.trim();
-    var bv = b.row.cells[colIdx].textContent.trim();
+    // Se la cella porta un data-sort si ordina su quello: serve alle celle che
+    // contengono due numeri (bottiglie e, sotto, gli omaggi).
+    var ca = a.row.cells[colIdx], cb = b.row.cells[colIdx];
+    var av = ca.getAttribute('data-sort'); if (av === null) av = ca.textContent.trim();
+    var bv = cb.getAttribute('data-sort'); if (bv === null) bv = cb.textContent.trim();
     if (type === 'num') {
       var an = parseFloat(av.replace(/[^\d\-,.]/g, '').replace(/\./g, '').replace(',', '.')) || 0;
       var bn = parseFloat(bv.replace(/[^\d\-,.]/g, '').replace(/\./g, '').replace(',', '.')) || 0;
@@ -5084,9 +5209,9 @@ function exportFVPdf() {
     var c = ordered[i];
     var varP = c.f25 > 0 ? ((c.f26 - c.f25) / c.f25) * 100 : (c.f26 > 0 ? 100 : -100);
     if (isItalia) {
-      body.push([c.nome, c.nClienti26 || 0, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), NUM(c.b26Eq || 0), NUM(c.b25Eq || 0), EURpdf(c.pm26)]);
+      body.push([c.nome, c.nClienti26 || 0, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), bottPdf(c.b26Eq, c.om26), NUM(c.b25Eq || 0), EURpdf(c.pm26)]);
     } else {
-      body.push([c.nome, c.citta || '', c.agente, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), NUM(c.b26Eq || 0), NUM(c.b25Eq || 0), EURpdf(c.pm26)]);
+      body.push([c.nome, c.citta || '', c.agente, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), bottPdf(c.b26Eq, c.om26), NUM(c.b25Eq || 0), EURpdf(c.pm26)]);
     }
   }
   if (isItalia) {
@@ -5400,8 +5525,8 @@ function exportReportExcel() {
   // Liste — usa ordine DOM per "Tutti" se possibile
   var orderedTutti = readTableOrder('main-tbl', r.tutti);
   
-  var headersCli = ['Cliente', 'Città', 'Agente', 'Fatt. 2026', 'Fatt. 2025', 'Var €', 'Var %', 'Bott. 26', 'Bott. 25', 'PM 2026'];
-  var headersAg = ['Agente', 'Clienti 2026', 'Fatt. 2026', 'Fatt. 2025', 'Var €', 'Var %', 'Bott. 26', 'Bott. 25', 'PM 2026'];
+  var headersCli = ['Cliente', 'Città', 'Agente', 'Fatt. 2026', 'Fatt. 2025', 'Var €', 'Var %', 'Bott. 26', 'di cui omaggio', 'Bott. 25', 'PM 2026'];
+  var headersAg = ['Agente', 'Clienti 2026', 'Fatt. 2026', 'Fatt. 2025', 'Var €', 'Var %', 'Bott. 26', 'di cui omaggio', 'Bott. 25', 'PM 2026'];
   
   function makeRows(arr) {
     var rows = [r.isItalia ? headersAg : headersCli];
@@ -5409,9 +5534,9 @@ function exportReportExcel() {
       var c = arr[i];
       var varP = c.f25 > 0 ? ((c.f26 - c.f25) / c.f25) * 100 : (c.f26 > 0 ? 100 : -100);
       if (r.isItalia) {
-        rows.push([c.nome, c.nClienti26 || 0, c.f26, c.f25, c.f26-c.f25, varP.toFixed(2)+'%', c.b26Eq || 0, c.b25Eq || 0, c.pm26]);
+        rows.push([c.nome, c.nClienti26 || 0, c.f26, c.f25, c.f26-c.f25, varP.toFixed(2)+'%', c.b26Eq || 0, c.om26 || 0, c.b25Eq || 0, c.pm26]);
       } else {
-        rows.push([c.nome, c.citta || '', c.agente, c.f26, c.f25, c.f26-c.f25, varP.toFixed(2)+'%', c.b26Eq || 0, c.b25Eq || 0, c.pm26]);
+        rows.push([c.nome, c.citta || '', c.agente, c.f26, c.f25, c.f26-c.f25, varP.toFixed(2)+'%', c.b26Eq || 0, c.om26 || 0, c.b25Eq || 0, c.pm26]);
       }
     }
     return rows;
@@ -6233,11 +6358,11 @@ function addClientiTablePage(doc, r, pageW, margin) {
     var varP = c.f25 > 0 ? ((c.f26 - c.f25) / c.f25) * 100 : (c.f26 > 0 ? 100 : -100);
     totCof += (c.cof26 || 0);
     if (r.isItalia) {
-      var rigaIt = [c.nome, c.nClienti26 || 0, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), NUM(c.b26Eq || 0), NUM(c.b25Eq || 0), EURpdf(c.pm26)];
+      var rigaIt = [c.nome, c.nClienti26 || 0, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), bottPdf(c.b26Eq, c.om26), NUM(c.b25Eq || 0), EURpdf(c.pm26)];
       if (mostraCof) rigaIt.push(c.cof26 ? NUM(c.cof26) : '-');
       body.push(rigaIt);
     } else {
-      var rigaCl = [c.nome, c.citta || '', c.agente, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), NUM(c.b26Eq || 0), NUM(c.b25Eq || 0), EURpdf(c.pm26)];
+      var rigaCl = [c.nome, c.citta || '', c.agente, EURpdf(c.f26), EURpdf(c.f25), EURsignPdf(c.f26-c.f25), PCTsign(varP), bottPdf(c.b26Eq, c.om26), NUM(c.b25Eq || 0), EURpdf(c.pm26)];
       if (mostraCof) rigaCl.push(c.cof26 ? NUM(c.cof26) : '-');
       body.push(rigaCl);
       // Riga fissa con il dettaglio mensile (sempre 12 mesi interi, come a schermo)
