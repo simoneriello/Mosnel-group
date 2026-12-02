@@ -711,13 +711,12 @@ function getCutoffHome(anno, canale) {
   }
   if (maxMese === 0) return { mese: 12, giorno: 31, attivo: false };
   var ultimoGiornoMese = new Date(anno, maxMese, 0).getDate();
-  var oggi = new Date();
-  var meseChiuso = (oggi.getFullYear() > anno) ||
-                   (oggi.getFullYear() === anno && (oggi.getMonth() + 1) > maxMese);
+  // Stessa regola del report: ci si ferma sempre al giorno a cui arriva il file,
+  // su entrambi gli anni.
   return {
     mese: maxMese,
-    giorno: meseChiuso ? ultimoGiornoMese : (maxGiorno || ultimoGiornoMese),
-    attivo: !meseChiuso
+    giorno: maxGiorno || ultimoGiornoMese,
+    attivo: true
   };
 }
 
@@ -725,10 +724,7 @@ function getCutoffHome(anno, canale) {
 // scrivere. A mese in corso ogni canale si ferma al suo ultimo movimento, che puo'
 // essere di uno o due giorni diverso, percio' si indica solo il mese.
 function etichettaCutoffHome(c) {
-  if (c.attivo) {
-    return 'YTD (1 gen - ' + meseNome(c.mese).toLowerCase() + ') - mese in corso, confronto a pari giorni';
-  }
-  return 'YTD (1 gen - ' + c.giorno + ' ' + meseNome(c.mese).toLowerCase() + ')';
+  return 'YTD (1 gen - ' + c.giorno + ' ' + meseNome(c.mese).toLowerCase() + ', confronto a pari giorni)';
 }
 
 function ytdCutoffFatt(rows, canale, anno, cutoff) {
@@ -1873,14 +1869,17 @@ function getTaglioGiorno(anno) {
   }
   // new Date(anno, mese, 0) = ultimo giorno di quel mese (mese qui e' 1-based)
   var ultimoGiornoMese = new Date(anno, maxMese, 0).getDate();
-  var oggi = new Date();
-  var meseChiuso = (oggi.getFullYear() > anno) ||
-                   (oggi.getFullYear() === anno && (oggi.getMonth() + 1) > maxMese);
+  // Il taglio a parita' di giorni e' SEMPRE attivo sullo YTD.
+  // Il confronto deve fermarsi al giorno a cui arriva il file, su entrambi gli
+  // anni: se il file si ferma al 25 e si confronta con il mese intero dell'anno
+  // prima si perdono cinque giorni da un lato solo, e l'anno sembra peggiore di
+  // quello che e'. Non conta se il mese sia finito sul calendario: conta fino a
+  // dove arrivano i dati.
   return {
     maxMese: maxMese,
     maxGiorno: maxGiorno || ultimoGiornoMese,
     ultimoGiornoMese: ultimoGiornoMese,
-    attivo: !meseChiuso
+    attivo: true
   };
 }
 
@@ -1897,8 +1896,8 @@ function getPeriodoFilter() {
       meseTaglio: t.maxMese,
       tagliaGiorno: t.attivo,
       giornoMax: giornoFine,
-      label: 'YTD (1 gen - ' + giornoFine + ' ' + meseNome(t.maxMese).toLowerCase() + ')' +
-             (t.attivo ? ' - mese in corso' : '')
+      label: 'YTD (1 gen - ' + giornoFine + ' ' + meseNome(t.maxMese).toLowerCase() +
+             ', confronto a pari giorni)'
     };
   }
   // Mese / trimestre / range: MAI tagliati sul giorno.
@@ -2629,18 +2628,23 @@ function buildClienteMobile(nome, agente, citta, prov, anno, annoP, f26, f25, b2
   // dodici mesi su due righe da sei: a 390px sei per riga si leggono, dodici no
   var m26 = calcolaTrendMensileCliente(D, nome, anno);
   var m25 = calcolaTrendMensileCliente(D, nome, annoP);
+  // Ultimo mese del file non ancora completo: va marcato con *, come nel grafico
+  // del computer, altrimenti sembra un calo quando invece mancano dei giorni.
+  var tg = getTaglioGiorno(anno);
+  var meseParz = (tg.maxGiorno < tg.ultimoGiornoMese) ? tg.maxMese : 0;
   html += '<div class="m-sect">Fatturato mese per mese</div><div class="m-mesi">';
   for (var blocco = 0; blocco < 2; blocco++) {
     html += '<div class="m-mrow">';
     for (var k = 1; k <= 6; k++) {
       var m = blocco * 6 + k;
-      html += '<div class="m-mcell"><div class="m-ml">' + meseAbbr(m) + '</div>';
+      html += '<div class="m-mcell"><div class="m-ml"' + (m === meseParz ? ' style="color:#8a6d1f"' : '') + '>' + meseAbbr(m) + (m === meseParz ? '*' : '') + '</div>';
       html += '<div class="m-m26">' + fmtMeseCompatto(m26[m]) + '</div>';
       html += '<div class="m-m25">' + fmtMeseCompatto(m25[m]) + '</div></div>';
     }
     html += '</div>';
   }
-  html += '<div class="m-leg"><span style="color:var(--wine);font-weight:700">' + anno + '</span> &nbsp;&middot;&nbsp; <span style="color:#b8922c;font-weight:700">' + annoP + '</span></div></div>';
+  html += '<div class="m-leg"><span style="color:var(--wine);font-weight:700">' + anno + '</span> &nbsp;&middot;&nbsp; <span style="color:#b8922c;font-weight:700">' + annoP + '</span>' +
+    (meseParz ? '<div style="color:#8a6d1f;margin-top:3px">* ' + meseAbbr(meseParz).toLowerCase() + ' parziale: ' + anno + ' fino al ' + tg.maxGiorno + ', ' + annoP + ' mese intero</div>' : '') + '</div></div>';
 
   // referenze principali
   var refArr = [];
@@ -3838,13 +3842,18 @@ function buildChart(t26, t25, anno, annoP, periodo) {
   
   // Asse X — solo mese abbreviato
   for (var m = mesiDa; m <= mesiA; m++) {
-    svg += '<text x="' + xc(m) + '" y="' + (h-12) + '" text-anchor="middle" font-size="10" fill="#7a6b6c" font-weight="600">' + meseAbbr(m) + '</text>';
+    // Il mese tagliato a parita' di giorni e' incompleto: va marcato, altrimenti
+    // sembra un calo quando invece mancano dei giorni.
+    var parziale = periodo && periodo.tagliaGiorno && m === periodo.meseTaglio &&
+                   periodo.giornoMax < new Date(annoRiferimento(), m, 0).getDate();
+    svg += '<text x="' + xc(m) + '" y="' + (h-12) + '" text-anchor="middle" font-size="10" fill="' +
+           (parziale ? '#8a6d1f' : '#7a6b6c') + '" font-weight="600">' + meseAbbr(m) + (parziale ? '*' : '') + '</text>';
   }
   
   // Indicatore "aggiornato al": compare SEMPRE quando il mese in corso viene
   // tagliato a parita' di giorni, cosi' il troncamento non e' mai silenzioso
   if (periodo && periodo.tagliaGiorno && periodo.meseTaglio >= mesiDa && periodo.meseTaglio <= mesiA) {
-    svg += '<text x="' + (w-padR) + '" y="14" text-anchor="end" font-size="9" fill="#7a6b6c" font-style="italic">entrambi gli anni al ' + periodo.giornoMax + ' ' + meseAbbr(periodo.meseTaglio).toLowerCase() + '</text>';
+    svg += '<text x="' + (w-padR) + '" y="14" text-anchor="end" font-size="9" fill="#8a6d1f" font-style="italic">* ' + meseAbbr(periodo.meseTaglio).toLowerCase() + ' parziale: entrambi gli anni al ' + periodo.giornoMax + '</text>';
   }
   
   // Linea 2025 (oro tratteggiata)
