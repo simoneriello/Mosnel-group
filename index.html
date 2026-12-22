@@ -50,6 +50,10 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--ink);font
 .home-total-card{background:var(--white);border:1px solid var(--border);border-radius:12px;padding:20px 22px;margin-bottom:16px}
 .home-total-label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px}
 .home-total-value{font-family:'DM Sans',sans-serif;font-size:2.1rem;font-weight:600;color:var(--ink)}
+.home-total-btl{font-family:'DM Sans',sans-serif;font-size:1.15rem;font-weight:600;color:var(--ink);margin-top:6px}
+.home-total-btl span{font-size:13px;font-weight:600;margin-left:6px}
+.home-total-btl .home-total-btl-eq{font-size:11px;font-weight:500;color:var(--muted);margin-left:2px}
+.home-total-btl-sub{font-size:11px;font-weight:500;color:var(--muted);margin-top:2px}
 .home-total-value span{font-family:'DM Sans',sans-serif;font-size:14px;font-weight:600;margin-left:8px}
 .home-bar{display:flex;height:10px;border-radius:6px;overflow:hidden;margin-top:14px}
 .home-legend{display:flex;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--muted)}
@@ -128,6 +132,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--ink);font
 .report-header p{font-size:12px;opacity:0.85}
 .report-actions{display:flex;gap:8px}
 .report-actions button{background:rgba(255,255,255,0.15);color:white;border:1px solid rgba(255,255,255,0.3);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;font-family:'DM Sans',sans-serif}
+.btn-indietro{display:inline-block;margin-bottom:8px;background:rgba(255,255,255,0.18);color:white;border:1px solid rgba(255,255,255,0.4);padding:5px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;font-family:'DM Sans',sans-serif}
+.btn-indietro:hover{background:rgba(255,255,255,0.3)}
+.m-indietro{display:block;margin-bottom:8px;background:var(--wine);color:white;border:none;border-radius:20px;padding:7px 14px;font-size:12.5px;font-weight:700;font-family:'DM Sans',sans-serif;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .report-actions button:hover{background:rgba(255,255,255,0.25)}
 
 .kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px}
@@ -599,7 +606,7 @@ tr.month-subrow .subrow-content{padding:10px 14px 12px}
       <label>A</label>
       <select id="mese-a"><option value="1">Gennaio</option><option value="2">Febbraio</option><option value="3">Marzo</option><option value="4">Aprile</option><option value="5">Maggio</option><option value="6">Giugno</option><option value="7">Luglio</option><option value="8">Agosto</option><option value="9">Settembre</option><option value="10">Ottobre</option><option value="11">Novembre</option><option value="12">Dicembre</option></select>
     </div>
-    <button class="btn-gen" onclick="generaReport()">Genera Report</button>
+    <button class="btn-gen" onclick="generaReportUtente()">Genera Report</button>
   </div>
   
   <div class="data-info-banner" id="data-info-banner" style="display:none">
@@ -661,6 +668,7 @@ function setChannel(canale) {
   badge.textContent = '· ' + info.label;
   document.documentElement.style.setProperty('--channel-color', info.color);
   lastReport = null; fvStack = [];
+  storicoViste = []; _filtriUltimoReport = null; window._mainSnapshot = null;
   document.getElementById('placeholder').style.display = 'block';
   document.getElementById('report-wrapper').style.display = 'none';
   document.getElementById('report-wrapper').innerHTML = '';
@@ -749,7 +757,7 @@ function ytdCutoffFatt(rows, canale, anno, cutoff) {
 function renderHome() {
   var canali = ['HORECA', 'ESTERO', 'NEGOZIO'];
   var dati = {};
-  var totFatt26 = 0, totFatt25 = 0;
+  var totFatt26 = 0, totFatt25 = 0, totBtl26 = 0, totBtl25 = 0;
   for (var i = 0; i < canali.length; i++) {
     var c = canali[i];
     var cutoff = getCutoffHome(2026, c);
@@ -758,7 +766,10 @@ function renderHome() {
     dati[c] = {d26: d26, d25: d25};
     totFatt26 += d26.fatt;
     totFatt25 += d25.fatt;
+    totBtl26 += d26.btlEq;
+    totBtl25 += d25.btlEq;
   }
+  var varBtlTot = totBtl25 ? (totBtl26 - totBtl25) / totBtl25 * 100 : 0;
   var varTot = totFatt25 ? (totFatt26 - totFatt25) / totFatt25 * 100 : 0;
 
   // ESCLUSO: cliente 597 (Agriturismo Il Mosnel, parte correlata) - promemoria, non un canale
@@ -799,6 +810,9 @@ function renderHome() {
   var html = '<div class="home-total-card">' +
     '<div class="home-total-label">Totale gruppo · ' + etichettaCutoffHome(getCutoffHome(2026)) + '</div>' +
     '<div class="home-total-value">' + EUR0(totFatt26) + ' <span style="color:' + (varTot>=0?'var(--green)':'var(--red)') + '">' + PCTsign(varTot) + ' vs 2025</span></div>' +
+    '<div class="home-total-btl">' + NUM(totBtl26) + ' bottiglie vendute <span class="home-total-btl-eq">(eq. 0,75 L)</span>' +
+      ' <span style="color:' + (varBtlTot>=0?'var(--green)':'var(--red)') + '">' + NUMsign(totBtl26 - totBtl25) + ' &middot; ' + PCTsign(varBtlTot) + ' vs 2025</span>' +
+      '<div class="home-total-btl-sub">2025 allo stesso giorno: ' + NUM(totBtl25) + ' bottiglie</div></div>' +
     '<div class="home-bar">' + barSegs + '</div>' +
     '<div class="home-legend">' + legendSegs + '</div>' +
   '</div>' +
@@ -1617,6 +1631,12 @@ function cleanData(raw) {
         agente = 'QUARANTA MICHELANGELO - BA+BAT';
       }
     }
+    // LG Agency e Laforgia sono la stessa agenzia: si contano insieme sotto un unico agente.
+    // Il confronto ignora spazi e punteggiatura (LG AGENCY, L.G. AGENCY, LA FORGIA, LAFORGIA...)
+    var agCompatto = agU.replace(/[^A-Z]/g, '');
+    if (agCompatto.indexOf('LGAGENCY') !== -1 || agCompatto.indexOf('LAFORGIA') !== -1) {
+      agente = 'LG AGENCY - LAFORGIA';
+    }
     // Agenti cessati (fatturato 2025 storico, nessuna vendita 2026): restano classificati
     // normalmente (quasi sempre Horeca) ma vengono rietichettati come Z_Agente Vuoto più sotto
     var isCessato = (agU.indexOf('CESCHELLI') !== -1 || agU.indexOf('DE GIUDICI') !== -1 ||
@@ -2146,8 +2166,100 @@ function vistaLabel(vista) {
   return {HORECA: 'Horeca Italia Totale', ESTERO: 'Estero Totale', NEGOZIO: 'Negozio Totale'}[CURRENT_CHANNEL] || 'Totale';
 }
 
+// ============ STORICO VISTE (tasto Indietro) ============
+// Ogni volta che si passa a un'altra vista (agente scelto dalla ricerca, dalla
+// tabella, dall'elenco sul telefono o cambiando i filtri) si memorizza la vista
+// di partenza: filtri, ordinamento della tabella e punto di scorrimento.
+// Il tasto "Indietro" la ripristina esattamente com'era.
+var storicoViste = [];
+var _filtriUltimoReport = null;
+
+function leggiFiltriReport() {
+  return {
+    vista: document.getElementById('vista').value,
+    anno: document.getElementById('anno').value,
+    periodo: document.getElementById('periodo').value,
+    meseSingolo: document.getElementById('mese-singolo').value,
+    trimestre: document.getElementById('trimestre-sel').value,
+    meseDa: document.getElementById('mese-da').value,
+    meseA: document.getElementById('mese-a').value
+  };
+}
+
+function stessiFiltri(a, b) {
+  if (!a || !b) return false;
+  for (var k in a) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+// Salva la vista attualmente a schermo (va chiamata PRIMA di cambiare vista)
+function memorizzaVistaCorrente() {
+  if (!lastReport || !_filtriUltimoReport) return;
+  var st = JSON.parse(JSON.stringify(_filtriUltimoReport));
+  var cont = document.querySelector('.content');
+  st.scrollY = cont ? cont.scrollTop : 0;
+  st.sortStates = JSON.parse(JSON.stringify(sortStates));
+  st.domOrder = document.getElementById('main-tbl') ? readTableOrder('main-tbl', lastReport.tutti) : [];
+  st.mLimite = _mLimite;
+  storicoViste.push(st);
+  if (storicoViste.length > 30) storicoViste.shift();
+}
+
+// Genera il report con i filtri scelti, ricordando la vista precedente
+function generaReportUtente() {
+  if (lastReport && !stessiFiltri(leggiFiltriReport(), _filtriUltimoReport)) memorizzaVistaCorrente();
+  generaReport();
+}
+
+// Passa alla vista di un agente, ricordando la vista precedente
+function apriVistaAgente(nome) {
+  memorizzaVistaCorrente();
+  document.getElementById('vista').value = nome;
+  generaReport();
+}
+
+function etichettaIndietro() {
+  if (!storicoViste.length) return '';
+  var st = storicoViste[storicoViste.length - 1];
+  return vistaLabel(st.vista);
+}
+
+function tornaIndietro() {
+  var st = storicoViste.pop();
+  if (!st) return;
+  document.getElementById('fv').classList.remove('open');
+  fvStack = [];
+  document.getElementById('vista').value = st.vista;
+  document.getElementById('anno').value = st.anno;
+  document.getElementById('periodo').value = st.periodo;
+  document.getElementById('mese-singolo').value = st.meseSingolo;
+  document.getElementById('trimestre-sel').value = st.trimestre;
+  document.getElementById('mese-da').value = st.meseDa;
+  document.getElementById('mese-a').value = st.meseA;
+  togglePeriodo();
+  window._mainSnapshot = {
+    vista: st.vista,
+    anno: parseInt(st.anno),
+    periodoMode: st.periodo,
+    meseDa: st.meseDa,
+    meseA: st.meseA,
+    domOrder: st.domOrder || [],
+    sortStates: st.sortStates || {},
+    scrollY: st.scrollY || 0,
+    mLimite: st.mLimite,
+    daIndietro: true
+  };
+  generaReport();
+}
+
+function bottoneIndietroHtml(classe) {
+  if (!storicoViste.length) return '';
+  return '<button class="' + classe + '" onclick="tornaIndietro()" title="Torna alla vista precedente con gli stessi filtri e la stessa posizione">&larr; Indietro: ' + escapeHTML(etichettaIndietro()) + '</button>';
+}
+
 function generaReport() {
   var vista = document.getElementById('vista').value;
+  _filtriUltimoReport = leggiFiltriReport();
   var anno = parseInt(document.getElementById('anno').value);
   var annoP = anno - 1;
   var periodo = getPeriodoFilter();
@@ -2463,8 +2575,7 @@ function bindListaMobile() {
       row.addEventListener('click', function() {
         var nome = row.getAttribute('data-nome');
         if (lastReport.isItalia) {
-          document.getElementById('vista').value = nome;
-          generaReport();
+          apriVistaAgente(nome);
           var cont = document.querySelector('.content');
           if (cont) cont.scrollTop = 0;
         } else {
@@ -2478,11 +2589,21 @@ function bindListaMobile() {
 
 function renderReportMobile(r) {
   _mLimite = 25;
+  var snapM = window._mainSnapshot;
+  var ripristinaM = snapM && snapM.daIndietro && snapM.vista === r.vista;
+  if (ripristinaM) {
+    if (snapM.mLimite > _mLimite) _mLimite = snapM.mLimite;
+    window._mainSnapshot = null;
+    setTimeout(function() {
+      var cont = document.querySelector('.content');
+      if (cont) cont.scrollTop = snapM.scrollY || 0;
+    }, 80);
+  }
   var dF  = r.d25.fatturato   > 0 ? ((r.d26.fatturato   - r.d25.fatturato)   / r.d25.fatturato)   * 100 : 0;
   var dB  = r.d25.bottiglieEq > 0 ? ((r.d26.bottiglieEq - r.d25.bottiglieEq) / r.d25.bottiglieEq) * 100 : 0;
   var dPM = r.d25.pm          > 0 ? ((r.d26.pm          - r.d25.pm)          / r.d25.pm)          * 100 : 0;
 
-  var html = '<div class="m-head"><div class="m-title">' + escapeHTML(vistaLabel(r.vista)) + '</div>';
+  var html = '<div class="m-head">' + bottoneIndietroHtml('m-indietro') + '<div class="m-title">' + escapeHTML(vistaLabel(r.vista)) + '</div>';
   html += '<div class="m-sub">' + r.anno + ' vs ' + r.annoP + ' &middot; ' + escapeHTML(r.periodo.label) + '</div>';
   html += '<button class="m-exp" onclick="apriExportMobile()">&#8681; Esporta</button></div>';
 
@@ -3049,7 +3170,7 @@ window.addEventListener('DOMContentLoaded', function() {
     var el = document.getElementById(campi[i]);
     if (!el) continue;
     el.addEventListener('change', function() {
-      if (isMobile() && D && D.length) generaReport();
+      if (isMobile() && D && D.length) generaReportUtente();
     });
   }
 });
@@ -3070,7 +3191,7 @@ function renderReport() {
   var dPM = r.d25.pm > 0 ? ((r.d26.pm - r.d25.pm) / r.d25.pm) * 100 : 0;
   
   var html = '';
-  html += '<div class="report-header"><div><h1>' + escapeHTML(vistaLabel(r.vista)) + '</h1><p>' + r.anno + ' vs ' + r.annoP + ' · ' + escapeHTML(r.periodo.label) + '</p></div>';
+  html += '<div class="report-header"><div>' + bottoneIndietroHtml('btn-indietro') + '<h1>' + escapeHTML(vistaLabel(r.vista)) + '</h1><p>' + r.anno + ' vs ' + r.annoP + ' · ' + escapeHTML(r.periodo.label) + '</p></div>';
   html += '<div class="report-actions"><button onclick="exportReportExcel()">Excel</button><button onclick="exportReportPdf()">PDF</button><button onclick="exportMultiPeriodoPdf()" title="Esporta un PDF con due sezioni: periodo selezionato + YTD">PDF Multi-periodo</button>' + (!r.isItalia ? '<button onclick="openOrdiniAgente()" title="Storico completo ordini di tutti i clienti di questo agente">Ordini</button>' : '<button onclick="openOrdiniItalia()" title="Ordini ' + r.anno + ' di tutti gli agenti">Ordini</button>') + '</div></div>';
   
   // KPI principali: 4 card simmetriche — Fatturato · Bottiglie · Prezzo Medio · Ordini
@@ -3269,8 +3390,7 @@ function bindMainRowClicks(r) {
             sortStates: JSON.parse(JSON.stringify(sortStates)),
             scrollY: document.querySelector('.content').scrollTop || 0
           };
-          document.getElementById('vista').value = name;
-          generaReport();
+          apriVistaAgente(name);
           window.scrollTo(0, 0);
         } else {
           // Salva snapshot prima di entrare nel cliente
@@ -4012,10 +4132,9 @@ function bindFVRowClicks(tblId, data, isItalia) {
         var name = row.cells[0].textContent.trim();
         if (isItalia) {
           // Click su un agente → cambia vista
-          document.getElementById('vista').value = name;
           closeFV();
           fvStack = [];
-          generaReport();
+          apriVistaAgente(name);
           window.scrollTo(0, 0);
         } else {
           openClienteFV(name);
@@ -5007,8 +5126,7 @@ function doSearch(q) {
             scrollY: document.querySelector('.content').scrollTop || 0
           };
         }
-        document.getElementById('vista').value = name;
-        generaReport();
+        apriVistaAgente(name);
         clearSearch();
       } else {
         // Salva snapshot prima di aprire scheda cliente
